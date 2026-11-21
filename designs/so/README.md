@@ -58,7 +58,7 @@ python3 -m http.server 4311 --bind 127.0.0.1 --directory designs
 - `assets/icon-7.ico`：小红书，https://www.xiaohongshu.com/favicon.ico
 - `assets/icon-8.ico`：哔哩哔哩，https://www.bilibili.com/favicon.ico
 - `assets/icon-9.ico`：AGE，https://www.agedm.io/favicon.ico
-- `assets/icon-10.ico`：樱花动漫，https://www.yinhuadm.cc/favicon.ico
+- `assets/icon-10.ico`：樱花动漫，https://www.yinhuadm.xyz/favicon.ico
 - `assets/icon-11.ico`：樱之空动漫，https://www.skr2.cc/favicon.ico
 - `assets/icon-12.ico`：OmoFun，https://omofun.in/favicon.ico
 - `assets/icon-13.ico`：豆瓣，https://www.douban.com/favicon.ico
