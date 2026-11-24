@@ -95,5 +95,11 @@ export default {
       icon: 'https://www.douban.com/favicon.ico',
       group: '影音',
     },
+    {
+      name: '漫画柜',
+      url: 'https://www.manhuagui.com/s/%s.html',
+      icon: 'https://cf.mhgui.com/images/show/logo_mini.gif',
+      group: '漫画',
+    },
   ],
 };
