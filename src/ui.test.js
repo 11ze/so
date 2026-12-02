@@ -280,36 +280,41 @@ async function main() {
     const resetErrors = () => { pageErrors.length = 0; };
     const assertNoErrors = () => assert(pageErrors.length === 0, `页面不应有脚本异常：${pageErrors.join('; ')}`);
 
-    await testAsync('1440 空态：顶部对齐、中部提示、没有最近搜索', async () => {
+    await testAsync('1440 空态：15 个入口待机，顶部对齐，没有提示', async () => {
       resetErrors();
       await setViewport(cdp, 1440, 900);
       await navigate(cdp, local.base + '/');
       const state = await evaluate(cdp, `(() => {
         const container = document.querySelector('.container');
-        const hint = document.querySelector('.empty-hint');
         const topbar = document.querySelector('.topbar').getBoundingClientRect();
         const search = document.querySelector('.search-container').getBoundingClientRect();
-        const hintBox = hint.getBoundingClientRect();
+        const buttonContainer = document.querySelector('.button-container');
+        const links = [...document.querySelectorAll('.button a')];
         return {
-          isEmpty: container.classList.contains('is-empty'),
-          hintDisplay: getComputedStyle(hint).display,
-          hintText: hint.innerText.replace(/\\s+/g, ' ').trim(),
+          isLocked: container.classList.contains('is-locked'),
+          hasHint: Boolean(document.querySelector('.empty-hint')),
+          hintText: document.body.innerText.includes('从一个关键词开始'),
           hasRecent: Boolean(document.querySelector('#recentSearches')),
+          cards: document.querySelectorAll('.button').length,
+          groups: document.querySelectorAll('.engine-group').length,
+          disabled: links.length === 15 && links.every(link => link.getAttribute('aria-disabled') === 'true' && !link.hasAttribute('href')),
           topbarTop: Math.round(topbar.top),
           searchTop: Math.round(search.top),
-          hintCenter: Math.round(hintBox.top + hintBox.height / 2),
+          gapAfterSearch: Math.round(buttonContainer.getBoundingClientRect().top - search.bottom),
           overflow: document.documentElement.scrollWidth > innerWidth,
         };
       })()`);
 
-      assert(state.isEmpty, '首页应有 is-empty 标记');
-      assert(state.hintDisplay === 'flex', `提示应显示，实际 ${state.hintDisplay}`);
-      assert(state.hintText.includes('从一个关键词开始'), '提示标题应存在');
-      assert(state.hintText.includes('一次输入，选一个站点继续搜'), '提示应说明选站点的入口流程');
+      assert(state.isLocked, '首页应有 is-locked 标记');
+      assert(!state.hasHint && !state.hintText, '空态不应再有中部提示');
       assert(!state.hasRecent, '不应再渲染最近搜索');
+      assert(state.cards === 15, `空页应列出 15 个入口，实际 ${state.cards}`);
+      assert(state.groups === 5, `空页应列出 5 组入口，实际 ${state.groups}`);
+      assert(state.disabled, '空页入口应禁用：无 href、aria-disabled=true');
       assert(state.topbarTop === 24, `页头应有 24px 顶部留白，实际 ${state.topbarTop}`);
       assert(state.searchTop < 120, `搜索框应靠上，实际 ${state.searchTop}`);
-      assert(state.hintCenter > 900 * 0.45 && state.hintCenter < 900 * 0.7, `提示应落在空白区中部，实际 ${state.hintCenter}`);
+      // 与结果页 .button-container 的 margin-top 一致，搜索前后不重排
+      assert(state.gapAfterSearch === 14, `入口应紧接搜索框 14px，实际 ${state.gapAfterSearch}`);
       assert(!state.overflow, '1440 不应横向溢出');
       assertNoErrors();
     });
@@ -356,7 +361,7 @@ async function main() {
       assertNoErrors();
     });
 
-    await testAsync('结果页到清空：14 个入口，清空后回空态', async () => {
+    await testAsync('结果页到清空：15 个入口，清空就地锁定且不重排', async () => {
       resetErrors();
       await setViewport(cdp, 1440, 900);
       await navigate(cdp, local.base + '/?q=Cloudflare%20Workers');
@@ -364,59 +369,68 @@ async function main() {
       const before = await evaluate(cdp, `(() => ({
         cards: document.querySelectorAll('.button').length,
         groups: document.querySelectorAll('.engine-group').length,
-        hint: getComputedStyle(document.querySelector('.empty-hint')).display,
-        isEmpty: document.querySelector('.container').classList.contains('is-empty'),
+        isLocked: document.querySelector('.container').classList.contains('is-locked'),
+        linked: [...document.querySelectorAll('.button a')].every(link => link.hasAttribute('href')),
+        firstTop: Math.round(document.querySelector('.button').getBoundingClientRect().top),
         currentSearch: getComputedStyle(document.querySelector('#currentSearchDisplay')).display,
       }))()`);
-      assert(before.cards === 14, `结果页应有 14 个入口，实际 ${before.cards}`);
-      assert(before.groups === 4, `结果页应有 4 组入口，实际 ${before.groups}`);
-      assert(before.hint === 'none', '结果页不应显示空态提示');
-      assert(!before.isEmpty, '结果页不应带 is-empty 标记');
+      assert(before.cards === 15, `结果页应有 15 个入口，实际 ${before.cards}`);
+      assert(before.groups === 5, `结果页应有 5 组入口，实际 ${before.groups}`);
+      assert(!before.isLocked, '结果页不应带禁用标记');
+      assert(before.linked, '结果页入口应带链接');
       assert(before.currentSearch === 'none', '当前搜索应默认隐藏');
 
       await evaluate(cdp, `document.querySelector('#clearButton').click()`);
-      await waitForFunction(cdp, `location.pathname === '/' && document.querySelector('.container').classList.contains('is-empty')`);
+      await waitForFunction(cdp, `location.pathname === '/' && document.querySelector('.container').classList.contains('is-locked')`);
 
       const after = await evaluate(cdp, `(() => ({
         cards: document.querySelectorAll('.button').length,
-        hint: getComputedStyle(document.querySelector('.empty-hint')).display,
+        groups: document.querySelectorAll('.engine-group').length,
+        isLocked: document.querySelector('.container').classList.contains('is-locked'),
+        unlinked: [...document.querySelectorAll('.button a')].every(link => !link.hasAttribute('href') && !link.hasAttribute('target') && !link.hasAttribute('rel') && link.getAttribute('aria-disabled') === 'true'),
+        firstTop: Math.round(document.querySelector('.button').getBoundingClientRect().top),
+        titles: [...document.querySelectorAll('.engine-group-title')].map(title => title.textContent).join(','),
         input: document.querySelector('#searchInput').value,
         path: location.pathname + location.search,
       }))()`);
-      assert(after.cards === 0, `清空后不应保留入口，实际 ${after.cards}`);
-      assert(after.hint === 'flex', '清空后空态提示应出现');
+      assert(after.cards === 15, `清空后入口应保留，实际 ${after.cards}`);
+      assert(after.groups === 5, `清空后分组应保留，实际 ${after.groups}`);
+      assert(after.isLocked, '清空后应回到禁用态');
+      assert(after.unlinked, '清空后入口应取消链接并标记禁用');
+      assert(after.firstTop === before.firstTop, `清空不应改变入口位置：${before.firstTop} → ${after.firstTop}`);
+      assert(after.titles.includes('漫画'), '清空后分组标题应保留');
       assert(after.input === '', '清空后输入框应为空');
       assert(after.path === '/', `清空后地址应回到 /，实际 ${after.path}`);
       assertNoErrors();
     });
 
-    await testAsync('390 空态：提示和面板不出屏，无横向溢出', async () => {
+    await testAsync('390 空态：入口和面板不出屏，无横向溢出', async () => {
       resetErrors();
       await setViewport(cdp, 390, 844, true);
       await navigate(cdp, local.base + '/');
 
       const state = await evaluate(cdp, `(() => {
-        const hint = document.querySelector('.empty-hint');
-        const sub = document.querySelector('.empty-hint-sub');
+        const container = document.querySelector('.container');
         const topbar = document.querySelector('.topbar').getBoundingClientRect();
-        const hintBox = hint.getBoundingClientRect();
-        const subBox = sub.getBoundingClientRect();
+        const cards = [...document.querySelectorAll('.button')];
         return {
           topbarTop: Math.round(topbar.top),
-          hintDisplay: getComputedStyle(hint).display,
-          hintText: hint.innerText.replace(/\\s+/g, ' ').trim(),
-          hintCenter: Math.round(hintBox.top + hintBox.height / 2),
-          subRight: Math.round(subBox.right),
+          isLocked: container.classList.contains('is-locked'),
+          hasHint: Boolean(document.querySelector('.empty-hint')),
+          cards: cards.length,
+          groups: document.querySelectorAll('.engine-group').length,
+          lastRight: Math.round(Math.max(...cards.map(card => card.getBoundingClientRect().right))),
           width: innerWidth,
           overflow: document.documentElement.scrollWidth > innerWidth,
         };
       })()`);
       assert(state.topbarTop === 16, `390 页头应有 16px 顶部留白，实际 ${state.topbarTop}`);
-      assert(state.hintDisplay === 'flex', '窄屏空态提示应显示');
-      assert(state.hintText.includes('一次输入，选一个站点继续搜'), '窄屏提示文案应存在');
-      assert(state.subRight <= state.width, `提示不应超出视口，实际 ${state.subRight}/${state.width}`);
+      assert(state.isLocked, '窄屏空态也应禁用入口');
+      assert(!state.hasHint, '窄屏空态不应有中部提示');
+      assert(state.cards === 15, `窄屏空态应列出 15 个入口，实际 ${state.cards}`);
+      assert(state.groups === 5, `窄屏空态应有 5 组入口，实际 ${state.groups}`);
+      assert(state.lastRight <= state.width, `入口不应超出视口，实际 ${state.lastRight}/${state.width}`);
       assert(!state.overflow, '390 不应横向溢出');
-      assert(state.hintCenter > 844 * 0.4 && state.hintCenter < 844 * 0.75, `提示应在空白区中部，实际 ${state.hintCenter}`);
 
       await evaluate(cdp, `document.querySelector('#historyDropdownBtn').click()`);
       const panel = await evaluate(cdp, `(() => {

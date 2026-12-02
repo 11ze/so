@@ -68,11 +68,39 @@ const BUTTON_PARTS = config.urls
     };
   });
 
-// 空页槽位：首页与「被拒绝」页只差 error 与容器标记
+// 每组的卡片串：空态与结果页共用同一份顺序、图标和名字，只有卡片是否可点不同
+function buildGroups(cardFor) {
+  const groups = new Map();
+  for (const part of BUTTON_PARTS) {
+    if (!part.valid) continue;
+    if (!groups.has(part.group)) groups.set(part.group, []);
+    groups.get(part.group).push(cardFor(part));
+  }
+  return [...groups]
+    .map(
+      ([group, cards]) =>
+        `<section class="engine-group"><h2 class="engine-group-title">${escapeHtml(group)}</h2><div class="engine-grid">${cards.join('')}</div></section>`
+    )
+    .join('\n');
+}
+
+function activeCard(part, encodedKeyword) {
+  return `<div class="button"><a href="${escapeHtmlAttribute(part.urlTemplate.replace('%s', encodedKeyword))}" target="_blank" rel="noopener noreferrer">${part.iconHtml}<span class="button-text">${part.nameHtml}</span></a></div>`;
+}
+
+// 空态入口：去掉 href 就不会被点开、也不进 Tab；aria-disabled 说明它尚未可用
+function lockedCard(part) {
+  return `<div class="button"><a aria-disabled="true">${part.iconHtml}<span class="button-text">${part.nameHtml}</span></a></div>`;
+}
+
+// 与关键词无关，模块加载时算一次
+const LOCKED_GROUPS_HTML = buildGroups(lockedCard);
+
+// 空页槽位：首页与「被拒绝」页只差 error
 const EMPTY_SLOTS = {
   title: config.title,
-  container_class: ' is-empty',
-  button_list: '',
+  container_class: ' is-locked',
+  button_list: LOCKED_GROUPS_HTML,
   current_search: '',
   // 布局归 CSS（.current-search 默认 flex），空页才需要内联隐藏
   current_search_style: 'display: none;',
@@ -83,9 +111,10 @@ const EMPTY_SLOTS = {
 // 空关键词页（首页）在模块加载时预渲染
 const EMPTY_HTML = fillSlots(templateSource, { ...ASSEMBLY_SLOTS, ...EMPTY_SLOTS });
 
-// 被拒绝的查询：仍返回空页，但把原因写在页面上，避免用户只看到静默回首页
+// 被拒绝的查询：仍返回空页，但把原因写在页面上，避免用户只看到静默回首页。
+// 被拒页沿用空页的禁用入口：错误原因之外，布局与空态一致
 function renderRejected(errorText) {
-  return fillSlots(templateSource, { ...ASSEMBLY_SLOTS, ...EMPTY_SLOTS, container_class: '', error: escapeHtml(errorText) });
+  return fillSlots(templateSource, { ...ASSEMBLY_SLOTS, ...EMPTY_SLOTS, error: escapeHtml(errorText) });
 }
 
 export default {
@@ -105,29 +134,16 @@ export default {
     }
 
     // 使用安全的 URL 编码
-    const encodeSearchText = encodeUrlParam(keyword);
-    const groups = new Map();
+    const encodedKeyword = encodeUrlParam(keyword);
 
-    for (const part of BUTTON_PARTS) {
-      if (!part.valid) {
-        continue;
-      }
-      const card = `<div class="button"><a href="${escapeHtmlAttribute(part.urlTemplate.replace('%s', encodeSearchText))}" target="_blank" rel="noopener noreferrer">${part.iconHtml}<span class="button-text">${part.nameHtml}</span></a></div>`;
-      if (!groups.has(part.group)) groups.set(part.group, []);
-      groups.get(part.group).push(card);
-    }
-
-    const buttonList = [...groups].map(
-      ([group, cards]) =>
-        `<section class="engine-group"><h2 class="engine-group-title">${escapeHtml(group)}</h2><div class="engine-grid">${cards.join('')}</div></section>`
-    );
+    const buttonList = buildGroups((part) => activeCard(part, encodedKeyword));
 
     const keywordHtml = escapeHtml(keyword);
     return fillSlots(templateSource, {
       ...ASSEMBLY_SLOTS,
       title: config.title + ' - ' + keywordHtml,
       container_class: '',
-      button_list: buttonList.join('\n'),
+      button_list: buttonList,
       // label/keyword 双 span 结构在模板里，槽位只传转义后的关键词
       current_search: keywordHtml,
       // 输入值等于已提交值时不重复显示；客户端在输入偏离后放开

@@ -159,29 +159,39 @@ test('主题存储键在模板里单点定义', () => {
   assert(!clientSource.includes("'so_theme'"), 'client.js 不应再硬编码主题键');
 });
 
-// 空态靠服务端先打标记，避免首屏先闪一下带提示的结果页
-test('空页标记为空态，结果页与被拒页不标记', () => {
-  const containerClass = (html) => (html.match(/<div class="container[^"]*"/) || [''])[0];
-  assert(containerClass(result.fetch('')).includes('is-empty'), '空页容器应带 is-empty');
-  assert(!containerClass(result.fetch('正常关键词')).includes('is-empty'), '结果页不应带空态标记');
-  assert(!containerClass(result.fetch('<script>alert(1)</script>')).includes('is-empty'), '被拒页应保持顶部对齐');
-});
-
-// 空态提示常驻 DOM，由 .is-empty 控制显隐，客户端换页时无需再插入节点
-test('空页中部有提示，最近搜索已移除', () => {
+// 空态直接列出全部入口但禁用：与结果页同一份清单、同一处间距，搜索前后不重排
+test('空页列出全部入口但禁用，结果页可点', () => {
   const empty = result.fetch('');
-  assert(empty.includes('class="empty-hint"'), '空页应有中部提示');
-  assert(empty.includes('从一个关键词开始'), '提示主文案应存在');
-  assert(empty.includes('一次输入，选一个站点继续搜'), '提示副文案应存在');
-  assert(!empty.includes('recentSearches'), '空页不应再渲染最近搜索容器');
-  assert(!clientSource.includes('renderRecentSearches'), '客户端不应再有最近搜索渲染逻辑');
+  assert(/<div class="container[^"]*\bis-locked\b/.test(empty), '空页容器应带 is-locked');
+  assert(!empty.includes('class="empty-hint"'), '空页不应再渲染中部提示');
+  assert(!empty.includes('从一个关键词开始'), '空页不应再显示提示文案');
+
+  const locked = [...empty.matchAll(/<div class="button"><a([^>]*)>([\s\S]*?)<\/a><\/div>/g)];
+  assert(locked.length === 15, `空页应列出 15 个入口，实际 ${locked.length}`);
+  for (const [, attrs] of locked) {
+    assert(attrs.includes('aria-disabled="true"'), '空页入口应标记为禁用');
+    assert(!attrs.includes('href='), '空页入口不应带链接');
+    assert(!attrs.includes('target='), '空页入口不应带 target');
+    assert(!attrs.includes('rel='), '空页入口不应带 rel');
+  }
 
   const results = result.fetch('正常关键词');
-  assert(results.includes('class="empty-hint"'), '结果页保留提示节点，供清空后原位显示');
-  assert(!/<div class="container[^"]*is-empty/.test(results), '结果页不应带空态标记');
+  const resultsContainer = results.match(/<div class="container[^"]*"/)[0];
+  assert(!resultsContainer.includes('is-locked'), '结果页不应带禁用标记');
+  const names = (html) => [...html.matchAll(/class="button-text">([^<]+)</g)].map((match) => match[1]);
+  const icons = (html) => [...html.matchAll(/<img src="([^"]+)" alt="" class="button-icon"/g)].map((match) => match[1]);
+  assert(JSON.stringify(names(empty)) === JSON.stringify(names(results)), '空页与结果页的入口顺序应一致');
+  assert(JSON.stringify(icons(empty)) === JSON.stringify(icons(results)), '空页与结果页的图标应一致');
 });
 
-test('入口按综合、社区、影音、动漫分组', () => {
+test('被拒页保留禁用入口并说明原因', () => {
+  const html = result.fetch('a'.repeat(600));
+  assert(/<div class="container[^"]*\bis-locked\b/.test(html), '被拒页应保留禁用入口');
+  assert(html.includes('role="alert"'), '被拒页应保留原因容器');
+  assert(!html.includes('href="https://www.google.com/search?q='), '被拒页入口不应带链接');
+});
+
+test('入口按综合、社区、影音、动漫、漫画分组', () => {
   const html = result.fetch('正常关键词');
   const sections = [...html.matchAll(/<section class="engine-group"><h2 class="engine-group-title">([^<]+)<\/h2><div class="engine-grid">([\s\S]*?)<\/div><\/section>/g)];
   const grouped = sections.map(([, title, body]) => [title, [...body.matchAll(/class="button-text">([^<]+)</g)].map(m => m[1])]);
@@ -190,9 +200,10 @@ test('入口按综合、社区、影音、动漫分组', () => {
     ['社区', ['V2EX · Google', 'SOV2EX', '小红书']],
     ['影音', ['YouTube', '哔哩哔哩', '豆瓣']],
     ['动漫', ['AGE', '樱花动漫', '樱之空动漫', 'OmoFun']],
+    ['漫画', ['漫画柜']],
   ];
   assert(JSON.stringify(grouped) === JSON.stringify(expected), `分组或归属不对：${JSON.stringify(grouped)}`);
-  assert(grouped.flatMap(([, names]) => names).length === 14, '14 个入口都要保留');
+  assert(grouped.flatMap(([, names]) => names).length === 15, '15 个入口都要保留');
 
   // V2EX 仍用 Google 图标时，和 Google 卡片只差名字；图标必须指向 v2ex.com
   const community = sections.find(([, title]) => title === '社区');

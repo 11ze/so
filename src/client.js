@@ -371,7 +371,7 @@ document.getElementById("clearButton").addEventListener("click", function() {
     clearSearch();
 });
 
-// 首页状态：没有关键词时入口卡片、当前搜索、提示一起清掉
+// 首页状态：入口保持在原位但锁上，页面布局与搜索后完全一致
 function renderEmptyState() {
     const searchInput = document.getElementById(SEARCH_INPUT_ID);
     if (searchInput) searchInput.value = "";
@@ -387,13 +387,20 @@ function renderEmptyState() {
       if (keywordEl) keywordEl.textContent = "";
     }
 
+    // 从结果页清空时把现有入口就地锁上：去掉 href 就不可点、不进 Tab，
+    // target/rel 一并去掉，与服务端渲染的锁定卡保持一致；列表不用清掉，也不会有任何重排
     const buttonContainer = document.querySelector(".button-container");
     if (buttonContainer) {
-      buttonContainer.innerHTML = "";
+      for (const link of buttonContainer.querySelectorAll("a[href]")) {
+        link.removeAttribute("href");
+        link.removeAttribute("target");
+        link.removeAttribute("rel");
+        link.setAttribute("aria-disabled", "true");
+      }
     }
 
     const container = document.querySelector(".container");
-    if (container) container.classList.add("is-empty");
+    if (container) container.classList.add("is-locked");
 
     document.title = CONFIG.title;
 
@@ -465,7 +472,11 @@ function applySearchPage(doc) {
     syncCurrentSearch();
 
     const container = document.querySelector(".container");
-    if (container) container.classList.remove("is-empty");
+    const serverContainer = doc.querySelector(".container");
+    if (container) {
+      // 被拒页/空页的入口是锁上的，结果页不是；标记跟着服务端页面走
+      container.classList.toggle("is-locked", Boolean(serverContainer && serverContainer.classList.contains("is-locked")));
+    }
 
     if (!isMobileDevice()) searchInput.focus();
     return true;

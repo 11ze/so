@@ -4,6 +4,10 @@
   --text: #1a3550;
   --muted: #466a88;
   --line: #dde6ee;
+  /* 空态入口：比结果卡片浅一档，搜索前后共用同一处网格 */
+  --locked-surface: #fbfcfe;
+  --locked-line: #e4ebf2;
+  --locked-text: #5f7285;
   --hover: #f0f6fc;
   --accent: #0069ad;
   --danger: #b3261e;
@@ -23,6 +27,9 @@
   --text: #e5edf5;
   --muted: #a1b6c9;
   --line: #2a3c4e;
+  --locked-surface: #131f2b;
+  --locked-line: #243444;
+  --locked-text: #7e93a7;
   --hover: #203449;
   --accent: #78bef0;
   --danger: #ffb4ab;
@@ -80,39 +87,6 @@ a:focus-visible {
   flex-direction: column;
   min-height: 100vh;
   min-height: 100svh;
-}
-
-/* 空态保持顶部对齐；中部提示由 .is-empty 显示，入口页不占位 */
-.container.is-empty {
-  padding-bottom: 0;
-}
-
-.empty-hint {
-  display: none;
-}
-
-.container.is-empty .empty-hint {
-  flex: 1;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 8px;
-  padding: 24px 12px;
-  text-align: center;
-}
-
-.empty-hint-title {
-  margin: 0;
-  font-size: 15px;
-  font-weight: 500;
-  color: var(--text);
-}
-
-.empty-hint-sub {
-  margin: 0;
-  font-size: 13px;
-  color: var(--muted);
 }
 
 .topbar {
@@ -572,6 +546,32 @@ input[type="text"]::placeholder {
 
 .button:hover a {
   color: var(--accent);
+}
+
+/* 空态入口先就位：去掉 href 后不可点、不进 Tab，样式只降一档 */
+.is-locked .button {
+  background: var(--locked-surface);
+  border-color: var(--locked-line);
+}
+
+.is-locked .button:hover {
+  border-color: var(--locked-line);
+  transform: none;
+  box-shadow: none;
+}
+
+.is-locked .button a {
+  color: var(--locked-text);
+  pointer-events: none;
+}
+
+.is-locked .button:hover a {
+  color: var(--locked-text);
+}
+
+.is-locked .button-icon {
+  opacity: 0.55;
+  filter: grayscale(1);
 }
 
 @media (max-width: 700px) {
