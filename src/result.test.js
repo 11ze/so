@@ -25,14 +25,14 @@ test('搜索词等于模板占位符时不劫持模板槽位', () => {
   assert(html.includes('<title>so - {{button_list}}</title>'), 'title 应为 so - 关键词');
   assert(
     html.includes('https://www.google.com/search?q=%7B%7Bbutton_list%7D%7D'),
-    '按钮链接应包含 URL 编码后的关键词'
+    '站点链接应包含 URL 编码后的关键词'
   );
 });
 
 test('超长搜索词被服务端拒绝，渲染空状态', () => {
   const html = result.fetch('a'.repeat(600));
   assert(html.includes('value=""'), 'value 应为空');
-  assert(!html.includes('https://www.google.com/search?q='), '不应渲染搜索按钮');
+  assert(!html.includes('<a class="site" href='), '不应渲染可用站点');
 });
 
 // 被拒绝时不能静默：页面要说明原因，且提示容器可被读屏播报
@@ -41,16 +41,20 @@ test('被拒绝的搜索词在页面上给出原因', () => {
   assert(tooLong.includes('搜索关键词长度不能超过 500 个字符'), '超长应显示长度原因');
   assert(tooLong.includes('role="alert"'), '提示容器应可被读屏播报');
   assert(tooLong.includes('id="error"'), '提示容器应有 id 供 aria-describedby 引用');
+  assert(tooLong.includes('class="search-container has-error"'), '被拒时搜索框应标出错误态');
+  assert(tooLong.includes('class="error show"'), '被拒时原因行应显示');
 
   const illegal = result.fetch('<script>alert(1)</script>');
   assert(illegal.includes('搜索关键词包含非法字符'), '非法字符应显示原因');
-  assert(!illegal.includes('https://www.google.com/search?q='), '被拒时不应渲染入口');
+  assert(!illegal.includes('<a class="site" href='), '被拒时不应渲染入口链接');
   assert(!illegal.includes('<script>alert(1)</script>'), '原因里不应回显原始输入');
 });
 
 test('正常搜索与空输入不留提示', () => {
   for (const html of [result.fetch(''), result.fetch('正常关键词')]) {
-    assert(html.includes('<p id="error" class="error" role="alert"></p>'), '没有原因时提示容器应为空');
+    assert(!html.includes('search-container has-error'), '正常状态搜索框不应有错误态');
+    assert(!html.includes('class="error show"'), '没有原因时提示行不应显示');
+    assert(/<p id="error" class="error" role="alert">/.test(html), '提示容器应保持可引用');
   }
 });
 
@@ -101,7 +105,6 @@ test('页头不渲染主题切换按钮，主题跟随系统媒体查询', () =>
 
 // 设计稿去掉了提交按钮，历史入口只剩图标；这两条是模板结构契约
 test('脚本创建的按钮显式声明 type，表单内不会被当成提交按钮', () => {
-  // 模板里没有 submit 按钮，但历史行的删除键是运行时创建的，默认 type 就是 submit
   const created = [...clientSource.matchAll(/const (\w+) = document\.createElement\('button'\)/g)].map((m) => m[1]);
   assert(created.length > 0, '应能找到客户端动态创建的按钮');
   for (const variable of created) {
@@ -131,7 +134,6 @@ test('无提交按钮，历史入口只保留时钟图标', () => {
   const trigger = (html.match(/<button[^>]*id="historyDropdownBtn"[\s\S]*?<\/button>/) || [''])[0];
   assert(trigger !== '', '应渲染历史入口');
   assert(trigger.includes('class="clock"'), '历史入口应含时钟图标');
-  // 只留标签之间的文本，属性里的 aria-label/title 不算可见文字
   const visibleText = trigger.replace(/<[^>]*>/g, '').trim();
   assert(visibleText === '', `历史入口不应有可见文字，实际为 ${JSON.stringify(visibleText)}`);
   assert(/aria-label="搜索历史"/.test(trigger), '图标按钮需要无障碍名称');
@@ -144,7 +146,7 @@ test('搜索区语义与 favicon 按设计稿标注', () => {
   assert(html.includes('role="search"'), '表单应声明 role="search"');
   assert(/id="searchInput"[^>]*aria-label="搜索关键词"/.test(html), '输入框应有可读名称');
   assert(/id="searchInput"[^>]*autocomplete="off"/.test(html), '输入框应关闭自动补全');
-  assert(html.includes('stroke=%22%230069ad%22'), 'favicon 应换成设计稿的蓝色放大镜');
+  assert(html.includes('stroke=%22%230a6cb0%22'), 'favicon 应使用设计稿的蓝色放大镜');
   assert(!html.includes('🔍'), '不应保留 emoji favicon');
 });
 
@@ -161,9 +163,8 @@ test('空页列出全部入口但禁用，结果页可点', () => {
   const empty = result.fetch('');
   assert(/<div class="container[^"]*\bis-locked\b/.test(empty), '空页容器应带 is-locked');
   assert(!empty.includes('class="empty-hint"'), '空页不应再渲染中部提示');
-  assert(!empty.includes('从一个关键词开始'), '空页不应再显示提示文案');
 
-  const locked = [...empty.matchAll(/<div class="button"><a([^>]*)>([\s\S]*?)<\/a><\/div>/g)];
+  const locked = [...empty.matchAll(/<a class="site"([^>]*)>([\s\S]*?)<\/a>/g)];
   assert(locked.length === 15, `空页应列出 15 个入口，实际 ${locked.length}`);
   for (const [, attrs] of locked) {
     assert(attrs.includes('aria-disabled="true"'), '空页入口应标记为禁用');
@@ -175,8 +176,8 @@ test('空页列出全部入口但禁用，结果页可点', () => {
   const results = result.fetch('正常关键词');
   const resultsContainer = results.match(/<div class="container[^"]*"/)[0];
   assert(!resultsContainer.includes('is-locked'), '结果页不应带禁用标记');
-  const names = (html) => [...html.matchAll(/class="button-text">([^<]+)</g)].map((match) => match[1]);
-  const icons = (html) => [...html.matchAll(/<img src="([^"]+)" alt="" class="button-icon"/g)].map((match) => match[1]);
+  const names = (html) => [...html.matchAll(/class="site-name">([^<]+)</g)].map((match) => match[1]);
+  const icons = (html) => [...html.matchAll(/<img src="([^"]+)" alt="" class="site-icon"/g)].map((match) => match[1]);
   assert(JSON.stringify(names(empty)) === JSON.stringify(names(results)), '空页与结果页的入口顺序应一致');
   assert(JSON.stringify(icons(empty)) === JSON.stringify(icons(results)), '空页与结果页的图标应一致');
 });
@@ -190,8 +191,8 @@ test('被拒页保留禁用入口并说明原因', () => {
 
 test('入口按综合、社区、影音、动漫、漫画分组', () => {
   const html = result.fetch('正常关键词');
-  const sections = [...html.matchAll(/<section class="engine-group"><h2 class="engine-group-title">([^<]+)<\/h2><div class="engine-grid">([\s\S]*?)<\/div><\/section>/g)];
-  const grouped = sections.map(([, title, body]) => [title, [...body.matchAll(/class="button-text">([^<]+)</g)].map(m => m[1])]);
+  const sections = [...html.matchAll(/<section class="engine-row"><h2 class="engine-group-title">([^<]+)<\/h2><div class="sites">([\s\S]*?)<\/div><\/section>/g)];
+  const grouped = sections.map(([, title, body]) => [title, [...body.matchAll(/class="site-name">([^<]+)</g)].map(m => m[1])]);
   const expected = [
     ['综合', ['Google', 'DuckDuckGo', 'Bing', '搜狗']],
     ['社区', ['V2EX · Google', 'SOV2EX', '小红书']],
@@ -202,13 +203,12 @@ test('入口按综合、社区、影音、动漫、漫画分组', () => {
   assert(JSON.stringify(grouped) === JSON.stringify(expected), `分组或归属不对：${JSON.stringify(grouped)}`);
   assert(grouped.flatMap(([, names]) => names).length === 15, '15 个入口都要保留');
 
-  // V2EX 仍用 Google 图标时，和 Google 卡片只差名字；图标必须指向 v2ex.com
+  // V2EX 仍用 Google 图标时，和 Google 入口只差名字；图标必须指向 v2ex.com
   const community = sections.find(([, title]) => title === '社区');
-  const v2exCard = community ? (community[2].match(/<div class="button">.*?V2EX · Google.*?<\/div>/s) || [''])[0] : '';
+  const v2exCard = community ? (community[2].match(/<a class="site"[^>]*>.*?V2EX · Google.*?<\/a>/s) || [''])[0] : '';
   assert(v2exCard.includes('https://www.v2ex.com/favicon.ico'), 'V2EX 入口应换 v2ex.com 图标');
 });
 
-// 默认隐藏靠服务端内联样式，等客户端判断输入值后再显示，避免首屏闪一下重复行
 test('结果页默认隐藏当前搜索行', () => {
   const html = result.fetch('正常关键词');
   assert(/id="currentSearchDisplay"[^>]*style="[^"]*display:\s*none/.test(html), '应默认隐藏当前搜索行');
@@ -217,6 +217,39 @@ test('结果页默认隐藏当前搜索行', () => {
 test('历史面板预置默认隐藏的清空按钮', () => {
   const html = result.fetch('');
   assert(/id="clearHistoryBtn"[^>]*hidden/.test(html), '历史面板应有清空入口');
+});
+
+// 设计稿新增：站点索引用一张卡包住 5 行分组，最近站点行由客户端填充
+test('站点索引是单张卡片，含一行默认隐藏的最近站点', () => {
+  const html = result.fetch('');
+  assert(html.includes('class="index-card"'), '应有站点索引卡片');
+  assert(html.includes('id="recentSites"'), '应预置最近站点行');
+  assert(/id="recentSites"[^>]*hidden/.test(html), '最近站点行默认隐藏');
+  assert(html.includes('id="recentSitesList"'), '最近站点行应有列表容器');
+  assert(html.includes('class="error-icon"'), '错误提示应带图标');
+});
+
+// 最近站点由客户端渲染，服务端必须把可重建的站点清单交给客户端
+test('客户端配置包含可重建入口的站点清单', () => {
+  const html = result.fetch('');
+  const match = html.match(/<script type="application\/json" id="client-config">([\s\S]*?)<\/script>/);
+  assert(Boolean(match), '应内联客户端配置');
+  const config = JSON.parse(match[1]);
+  assert(Array.isArray(config.sites) && config.sites.length === 15, '客户端配置应含 15 个站点');
+  assert(config.sites.every((site) => typeof site.key === 'string' && site.key), '每个站点应有稳定 key');
+  const google = config.sites.find((site) => site.name === 'Google');
+  assert(google && google.key === 'google', 'Google 的稳定 key 应为 google');
+  assert(google && google.url.includes('%s'), '站点应带 URL 模板');
+  assert(google && google.icon.startsWith('https://'), '站点应带图标地址');
+});
+
+test('每个入口都带稳定的站点标识，供最近使用记录', () => {
+  const html = result.fetch('正常关键词');
+  const sites = [...html.matchAll(/<a class="site"[^>]*data-site="([^"]+)"/g)].map((match) => match[1]);
+  assert(sites.length === 15, `15 个入口都应带 data-site，实际 ${sites.length}`);
+  assert(new Set(sites).size === 15, 'data-site 应唯一');
+  assert(sites.includes('google'), 'data-site 应使用稳定 id，而不是显示名');
+  assert(!sites.includes('Google'), '不应拿显示名当最近使用的键');
 });
 
 finish('结果页渲染测试完成');

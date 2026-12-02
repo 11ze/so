@@ -1,6 +1,6 @@
 /**
  * 浏览器回归测试
- * 接缝：真实 Chrome 里的渲染页面与用户操作（空态、历史面板、清空、窄屏）。
+ * 接缝：真实 Chrome 里的渲染页面与用户操作（空态、最近站点、历史分组、错误态、窄屏抽屉）。
  * 无 devDependencies：Node 内置 http/WebSocket 驱动本机 Chrome 的 CDP。
  * 需要 Node 22+（内置 WebSocket）和本机 Chrome；找不到默认路径时用 CHROME_PATH 指定。
  */
@@ -251,6 +251,11 @@ async function startServer() {
   };
 }
 
+async function openHistory(cdp) {
+  await evaluate(cdp, `document.querySelector('#historyDropdownBtn').click()`);
+  await waitForFunction(cdp, `document.querySelector('#historyDropdown').classList.contains('show')`);
+}
+
 async function main() {
   if (typeof WebSocket === 'undefined') {
     throw new Error('浏览器回归测试需要 Node 22+（内置 WebSocket）');
@@ -280,28 +285,29 @@ async function main() {
     const resetErrors = () => { pageErrors.length = 0; };
     const assertNoErrors = () => assert(pageErrors.length === 0, `页面不应有脚本异常：${pageErrors.join('; ')}`);
 
-    await testAsync('1440 空态：15 个入口待机，顶部对齐，没有提示', async () => {
+    await testAsync('1440 空态：15 个站点、索引单卡、搜索前后同构', async () => {
       resetErrors();
       await setViewport(cdp, 1440, 900);
       await navigate(cdp, local.base + '/');
+      await evaluate(cdp, `localStorage.clear()`);
+      await reload(cdp);
+
       const state = await evaluate(cdp, `(() => {
         const container = document.querySelector('.container');
         const title = document.querySelector('.site-title').getBoundingClientRect();
-        const search = document.querySelector('.search-container').getBoundingClientRect();
-        const buttonContainer = document.querySelector('.button-container');
-        const links = [...document.querySelectorAll('.button a')];
+        const search = document.querySelector('.search-container');
+        const card = document.querySelector('.index-card');
+        const sites = [...document.querySelectorAll('.button-container .site')];
+        const rows = [...document.querySelectorAll('.button-container .engine-row')];
+        const grid = document.querySelector('.button-container .sites');
         return {
           isLocked: container.classList.contains('is-locked'),
-          hasHint: Boolean(document.querySelector('.empty-hint')),
-          hintText: document.body.innerText.includes('从一个关键词开始'),
-          hasRecent: Boolean(document.querySelector('#recentSearches')),
-          cards: document.querySelectorAll('.button').length,
-          groups: document.querySelectorAll('.engine-group').length,
-          disabled: links.length === 15 && links.every(link => link.getAttribute('aria-disabled') === 'true' && !link.hasAttribute('href')),
+          sites: sites.length,
+          rows: rows.length,
+          disabled: sites.length === 15 && sites.every(link => link.getAttribute('aria-disabled') === 'true' && !link.hasAttribute('href')),
           titleTop: Math.round(title.top),
-          hasHeader: Boolean(document.querySelector('header.page-header')),
           titleFont: getComputedStyle(document.querySelector('.site-title')).fontSize,
-          searchTop: Math.round(search.top),
+          hasHeader: Boolean(document.querySelector('header.page-header')),
           inputHeight: Math.round(document.querySelector('.input-wrapper').getBoundingClientRect().height),
           historyBox: (() => {
             const box = document.querySelector('#historyDropdownBtn').getBoundingClientRect();
@@ -311,26 +317,28 @@ async function main() {
             const box = document.querySelector('.input-divider').getBoundingClientRect();
             return { width: Math.round(box.width), height: Math.round(box.height) };
           })(),
-          gapAfterSearch: Math.round(buttonContainer.getBoundingClientRect().top - search.bottom),
+          gap: Math.round(card.getBoundingClientRect().top - search.getBoundingClientRect().bottom),
+          columns: getComputedStyle(grid).gridTemplateColumns.split(' ').length,
+          recentHidden: document.querySelector('#recentSites').hidden,
+          errorVisible: getComputedStyle(document.querySelector('#error')).display !== 'none',
           overflow: document.documentElement.scrollWidth > innerWidth,
         };
       })()`);
 
       assert(state.isLocked, '首页应有 is-locked 标记');
-      assert(!state.hasHint && !state.hintText, '空态不应再有中部提示');
-      assert(!state.hasRecent, '不应再渲染最近搜索');
-      assert(state.cards === 15, `空页应列出 15 个入口，实际 ${state.cards}`);
-      assert(state.groups === 5, `空页应列出 5 组入口，实际 ${state.groups}`);
-      assert(state.disabled, '空页入口应禁用：无 href、aria-disabled=true');
-      assert(state.titleTop === 24, `页头应有 24px 顶部留白，实际 ${state.titleTop}`);
+      assert(state.sites === 15, `空页应列出 15 个站点，实际 ${state.sites}`);
+      assert(state.rows === 5, `空页应列出 5 行分组，实际 ${state.rows}`);
+      assert(state.disabled, '空页站点应禁用：无 href、aria-disabled=true');
+      assert(state.titleTop === 84, `页头应有 84px 顶部留白，实际 ${state.titleTop}`);
+      assert(state.titleFont === '44px', `标识字号应为 44px，实际 ${state.titleFont}`);
       assert(state.hasHeader, '标识应放在 header 里，保留 banner 地标');
-      assert(state.titleFont === '48px', `标识字号应为 48px，实际 ${state.titleFont}`);
-      assert(state.inputHeight === 56, `搜索框高度应为 56px，实际 ${state.inputHeight}`);
+      assert(state.inputHeight === 58, `搜索框高度应为 58px，实际 ${state.inputHeight}`);
       assert(state.historyBox.width === 44 && state.historyBox.height === 44, `历史入口应为 44×44，实际 ${state.historyBox.width}×${state.historyBox.height}`);
       assert(state.dividerBox.width === 1 && state.dividerBox.height === 22, `分隔线应为 1×22，实际 ${state.dividerBox.width}×${state.dividerBox.height}`);
-      assert(state.searchTop < 120, `搜索框应靠上，实际 ${state.searchTop}`);
-      // 与结果页 .button-container 的 margin-top 一致，搜索前后不重排
-      assert(state.gapAfterSearch === 14, `入口应紧接搜索框 14px，实际 ${state.gapAfterSearch}`);
+      assert(state.gap === 24, `索引应距搜索框 24px，实际 ${state.gap}`);
+      assert(state.columns === 4, `桌面每个分组应有 4 列，实际 ${state.columns}`);
+      assert(state.recentHidden, '没有最近站点时，最近行应隐藏');
+      assert(!state.errorVisible, '空态不应显示错误提示');
       assert(!state.overflow, '1440 不应横向溢出');
       assertNoErrors();
     });
@@ -349,7 +357,7 @@ async function main() {
         scheme: getComputedStyle(document.documentElement).colorScheme,
       }))()`);
       assert(light.toggle === false, '不应再渲染主题切换按钮');
-      assert(light.bg === 'rgb(248, 250, 252)', `浅色背景应为 #f8fafc，实际 ${light.bg}`);
+      assert(light.bg === 'rgb(245, 248, 250)', `浅色背景应为 #f5f8fa，实际 ${light.bg}`);
       assert(light.scheme.includes('light dark'), `color-scheme 应声明 light dark，实际 ${light.scheme}`);
 
       await cdp.send('Emulation.setEmulatedMedia', {
@@ -359,15 +367,14 @@ async function main() {
         bg: getComputedStyle(document.body).backgroundColor,
         text: getComputedStyle(document.body).color,
       })`);
-      // 期望值与 styles.css 的 --bg / --text 同步（浅色 #f8fafc、深色 #101923 / #e5edf5）
-      assert(dark.bg === 'rgb(16, 25, 35)', `深色背景应为 #101923，实际 ${dark.bg}`);
-      assert(dark.text === 'rgb(229, 237, 245)', `深色文字应为 #e5edf5，实际 ${dark.text}`);
+      assert(dark.bg === 'rgb(11, 19, 26)', `深色背景应为 #0b131a，实际 ${dark.bg}`);
+      assert(dark.text === 'rgb(233, 240, 246)', `深色文字应为 #e9f0f6，实际 ${dark.text}`);
 
       await cdp.send('Emulation.setEmulatedMedia', { features: [] });
       assertNoErrors();
     });
 
-    await testAsync('12 条历史：面板加高、列表内部滚动', async () => {
+    await testAsync('历史：旧数据迁移后按更早分组，12 条内部滚动', async () => {
       resetErrors();
       await setViewport(cdp, 1440, 900);
       await navigate(cdp, local.base + '/');
@@ -375,7 +382,7 @@ async function main() {
         Array.from({ length: 12 }, (_, index) => '测试关键词 ' + (index + 1))
       ))`);
       await reload(cdp);
-      await evaluate(cdp, `document.querySelector('#historyDropdownBtn').click()`);
+      await openHistory(cdp);
       await waitForFunction(cdp, `document.querySelectorAll('#historyList .history-item').length === 12`);
 
       const state = await evaluate(cdp, `(() => {
@@ -384,7 +391,6 @@ async function main() {
         const rows = list.querySelectorAll('.history-item');
         const panelBox = panel.getBoundingClientRect();
         return {
-          visible: panel.classList.contains('show') && getComputedStyle(panel).display !== 'none',
           rows: rows.length,
           panelHeight: Math.round(panelBox.height),
           listClient: list.clientHeight,
@@ -392,14 +398,15 @@ async function main() {
           rowHeight: rows[0] ? Math.round(rows[0].getBoundingClientRect().height) : 0,
           panelBottom: Math.round(panelBox.bottom),
           heading: document.querySelector('.history-heading').innerText.replace(/\\s+/g, ' ').trim(),
+          days: [...document.querySelectorAll('.history-day')].map(day => day.textContent),
+          dayGroups: [...document.querySelectorAll('.history-day')].length,
           overflow: document.documentElement.scrollWidth > innerWidth,
         };
       })()`);
 
-      assert(state.visible, '历史面板应展开');
       assert(state.rows === 12, `应有 12 条历史，实际 ${state.rows}`);
       assert(state.heading.includes('搜索历史'), '标题应为“搜索历史”');
-      assert(!state.heading.includes('最近搜索'), '标题不应再出现“最近搜索”');
+      assert(JSON.stringify(state.days) === JSON.stringify(['更早']), `旧数据应归入更早，实际 ${JSON.stringify(state.days)}`);
       assert(state.panelHeight > 500, `面板应加高，实际 ${state.panelHeight}`);
       assert(state.listClient >= 440 && state.listClient <= 480, `列表高度应接近 480，实际 ${state.listClient}`);
       assert(state.listScroll > state.listClient, '12 条时列表应内部滚动');
@@ -409,96 +416,282 @@ async function main() {
       assertNoErrors();
     });
 
-    await testAsync('结果页到清空：15 个入口，清空就地锁定且不重排', async () => {
+    await testAsync('历史按今天/更早分组，今天排在前', async () => {
       resetErrors();
       await setViewport(cdp, 1440, 900);
-      await navigate(cdp, local.base + '/?q=Cloudflare%20Workers');
+      await evaluate(cdp, `localStorage.removeItem('search_history');
+        localStorage.setItem('search_history_v2', JSON.stringify([
+          { q: '今天的关键词', at: Date.now() },
+          { q: '前天的关键词', at: Date.now() - 2 * 86400000 },
+        ]))`);
+      await reload(cdp);
+      await openHistory(cdp);
+      await waitForFunction(cdp, `document.querySelectorAll('#historyList .history-item').length === 2`);
 
-      const before = await evaluate(cdp, `(() => ({
-        cards: document.querySelectorAll('.button').length,
-        groups: document.querySelectorAll('.engine-group').length,
-        isLocked: document.querySelector('.container').classList.contains('is-locked'),
-        linked: [...document.querySelectorAll('.button a')].every(link => link.hasAttribute('href')),
-        firstTop: Math.round(document.querySelector('.button').getBoundingClientRect().top),
-        currentSearch: getComputedStyle(document.querySelector('#currentSearchDisplay')).display,
+      const state = await evaluate(cdp, `(() => ({
+        days: [...document.querySelectorAll('.history-day')].map(day => day.textContent),
+        first: document.querySelector('.history-query .history-item-text').textContent,
       }))()`);
-      assert(before.cards === 15, `结果页应有 15 个入口，实际 ${before.cards}`);
-      assert(before.groups === 5, `结果页应有 5 组入口，实际 ${before.groups}`);
-      assert(!before.isLocked, '结果页不应带禁用标记');
-      assert(before.linked, '结果页入口应带链接');
-      assert(before.currentSearch === 'none', '当前搜索应默认隐藏');
-
-      await evaluate(cdp, `document.querySelector('#clearButton').click()`);
-      await waitForFunction(cdp, `location.pathname === '/' && document.querySelector('.container').classList.contains('is-locked')`);
-
-      const after = await evaluate(cdp, `(() => ({
-        cards: document.querySelectorAll('.button').length,
-        groups: document.querySelectorAll('.engine-group').length,
-        isLocked: document.querySelector('.container').classList.contains('is-locked'),
-        unlinked: [...document.querySelectorAll('.button a')].every(link => !link.hasAttribute('href') && !link.hasAttribute('target') && !link.hasAttribute('rel') && link.getAttribute('aria-disabled') === 'true'),
-        firstTop: Math.round(document.querySelector('.button').getBoundingClientRect().top),
-        titles: [...document.querySelectorAll('.engine-group-title')].map(title => title.textContent).join(','),
-        input: document.querySelector('#searchInput').value,
-        path: location.pathname + location.search,
-      }))()`);
-      assert(after.cards === 15, `清空后入口应保留，实际 ${after.cards}`);
-      assert(after.groups === 5, `清空后分组应保留，实际 ${after.groups}`);
-      assert(after.isLocked, '清空后应回到禁用态');
-      assert(after.unlinked, '清空后入口应取消链接并标记禁用');
-      assert(after.firstTop === before.firstTop, `清空不应改变入口位置：${before.firstTop} → ${after.firstTop}`);
-      assert(after.titles.includes('漫画'), '清空后分组标题应保留');
-      assert(after.input === '', '清空后输入框应为空');
-      assert(after.path === '/', `清空后地址应回到 /，实际 ${after.path}`);
+      assert(JSON.stringify(state.days) === JSON.stringify(['今天', '更早']), `应分为今天/更早，实际 ${JSON.stringify(state.days)}`);
+      assert(state.first === '今天的关键词', `今天的关键词应排最前，实际 ${state.first}`);
       assertNoErrors();
     });
 
-    await testAsync('390 空态：入口和面板不出屏，无横向溢出', async () => {
+    await testAsync('结果页与最近站点：记录顺序、清空后锁定不重排', async () => {
+      resetErrors();
+      await setViewport(cdp, 1440, 900);
+      await navigate(cdp, local.base + '/?q=Cloudflare%20Workers');
+      await evaluate(cdp, `localStorage.setItem('so_recent_sites', JSON.stringify(['Google', '哔哩哔哩', '豆瓣']))`);
+      await reload(cdp);
+
+      const before = await evaluate(cdp, `(() => {
+        const sites = [...document.querySelectorAll('.button-container .site')];
+        const recent = [...document.querySelectorAll('#recentSitesList a.site')];
+        return {
+          isLocked: document.querySelector('.container').classList.contains('is-locked'),
+          sites: sites.length,
+          rows: document.querySelectorAll('.button-container .engine-row').length,
+          linked: sites.every(link => link.hasAttribute('href')),
+          recentVisible: !document.querySelector('#recentSites').hidden,
+          recent: recent.length,
+          recentLabel: document.querySelector('#recentSites .engine-group-title').textContent,
+          recentHref: recent[0] ? recent[0].getAttribute('href') : '',
+          recentKey: recent[0] ? recent[0].dataset.site : '',
+          recentBg: recent[0] ? getComputedStyle(recent[0]).backgroundColor : '',
+          legacyGone: localStorage.getItem('so_recent_sites') === null,
+          firstTop: Math.round(sites[0].getBoundingClientRect().top),
+          currentSearch: getComputedStyle(document.querySelector('#currentSearchDisplay')).display,
+        };
+      })()`);
+
+      assert(!before.isLocked, '结果页不应带禁用标记');
+      assert(before.sites === 15, `结果页应有 15 个站点，实际 ${before.sites}`);
+      assert(before.rows === 5, `结果页应有 5 行分组，实际 ${before.rows}`);
+      assert(before.linked, '结果页站点应带链接');
+      assert(before.recentVisible && before.recent === 3, '最近行应显示 3 个站点');
+      assert(before.recentLabel === '最近', '最近行标签应为“最近”');
+      assert(before.recentKey === 'google', `最近站点应使用稳定 id，实际 ${before.recentKey}`);
+      assert(before.legacyGone, '旧版按名字存的最近记录应迁移到新键');
+      assert(before.recentHref.includes('q=Cloudflare%20Workers'), `最近站点应带当前关键词：${before.recentHref}`);
+      assert(before.recentBg === 'rgb(234, 243, 250)', `最近站点应有淡蓝底，实际 ${before.recentBg}`);
+      assert(before.currentSearch === 'none', '当前搜索应默认隐藏');
+
+      const click = await evaluate(cdp, `(() => {
+        const link = document.querySelector('#recentSitesList a.site');
+        const name = link.dataset.site;
+        document.addEventListener('click', event => {
+          if (event.target.closest('a.site')) event.preventDefault();
+        }, { capture: true, once: true });
+        link.click();
+        return { name, stored: JSON.parse(localStorage.getItem('so_recent_sites_v2')) };
+      })()`);
+      assert(click.stored[0] === click.name, `点击后应把 ${click.name} 提到最近最前，实际 ${JSON.stringify(click.stored)}`);
+
+      await evaluate(cdp, `(() => {
+        const input = document.querySelector('#searchInput');
+        input.value = 'Cloudflare';
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+        return null;
+      })()`);
+      const current = await evaluate(cdp, `(() => ({
+        display: getComputedStyle(document.querySelector('#currentSearchDisplay')).display,
+        keyword: document.querySelector('.current-search-keyword').textContent,
+      }))()`);
+      assert(current.display === 'flex', '改字后应显示当前搜索');
+      assert(current.keyword === 'Cloudflare Workers', '当前搜索应显示已提交的关键词');
+
+      await evaluate(cdp, `(() => {
+        const input = document.querySelector('#searchInput');
+        input.value = 'Cloudflare Workers';
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+        document.querySelector('#clearButton').click();
+        return null;
+      })()`);
+      await waitForFunction(cdp, `location.pathname === '/' && document.querySelector('.container').classList.contains('is-locked')`);
+
+      const after = await evaluate(cdp, `(() => {
+        const sites = [...document.querySelectorAll('.button-container .site')];
+        const recent = [...document.querySelectorAll('#recentSitesList a.site')];
+        return {
+          sites: sites.length,
+          isLocked: document.querySelector('.container').classList.contains('is-locked'),
+          unlinked: sites.every(link => !link.hasAttribute('href') && link.getAttribute('aria-disabled') === 'true'),
+          firstTop: Math.round(sites[0].getBoundingClientRect().top),
+          input: document.querySelector('#searchInput').value,
+          path: location.pathname + location.search,
+          recentVisible: !document.querySelector('#recentSites').hidden,
+          recentLocked: recent.length === 3 && recent.every(link => !link.hasAttribute('href') && link.getAttribute('aria-disabled') === 'true'),
+          overflow: document.documentElement.scrollWidth > innerWidth,
+        };
+      })()`);
+      assert(after.sites === 15, `清空后站点应保留，实际 ${after.sites}`);
+      assert(after.isLocked, '清空后应回到禁用态');
+      assert(after.unlinked, '清空后站点应取消链接并标记禁用');
+      assert(after.firstTop === before.firstTop, `清空不应改变站点位置：${before.firstTop} → ${after.firstTop}`);
+      assert(after.input === '', '清空后输入框应为空');
+      assert(after.path === '/', `清空后地址应回到 /，实际 ${after.path}`);
+      assert(after.recentVisible && after.recentLocked, '清空后最近行保留但应锁定');
+      assert(!after.overflow, '清空后不应横向溢出');
+      assertNoErrors();
+    });
+
+    await testAsync('错误就地显示：服务端拒绝与改字清除', async () => {
+      resetErrors();
+      await setViewport(cdp, 1440, 900);
+      await navigate(cdp, local.base + '/?q=' + 'a'.repeat(600));
+
+      const rejected = await evaluate(cdp, `(() => ({
+        hasError: document.querySelector('.search-container').classList.contains('has-error'),
+        errorVisible: getComputedStyle(document.querySelector('#error')).display !== 'none',
+        errorText: document.querySelector('.error-text').textContent,
+        input: document.querySelector('#searchInput').value,
+        sites: [...document.querySelectorAll('.button-container .site')].filter(link => !link.hasAttribute('href')).length,
+      }))()`);
+      assert(rejected.hasError, '被拒页搜索框应标错误态');
+      assert(rejected.errorVisible, '被拒页应显示原因');
+      assert(rejected.errorText.includes('500'), `原因应说明长度，实际 ${rejected.errorText}`);
+      assert(rejected.input === '', '被拒后输入框应为空');
+      assert(rejected.sites === 15, '被拒页应保留 15 个禁用站点');
+
+      await evaluate(cdp, `(() => {
+        const input = document.querySelector('#searchInput');
+        input.value = 'abc';
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+        return null;
+      })()`);
+      const cleared = await evaluate(cdp, `(() => ({
+        hasError: document.querySelector('.search-container').classList.contains('has-error'),
+        errorVisible: getComputedStyle(document.querySelector('#error')).display !== 'none',
+        errorText: document.querySelector('.error-text').textContent,
+      }))()`);
+      assert(!cleared.hasError, '改字后错误态应消失');
+      assert(!cleared.errorVisible, '改字后提示应隐藏');
+      assert(cleared.errorText === '', '改字后提示文本应清空');
+      assertNoErrors();
+    });
+
+    await testAsync('换页被拒：错误就地出现，地址同步，不写入历史', async () => {
+      resetErrors();
+      await evaluate(cdp, `localStorage.removeItem('search_history_v2'); localStorage.removeItem('search_history')`);
+      await navigate(cdp, local.base + '/?q=正常关键词');
+      await evaluate(cdp, `(() => {
+        const input = document.querySelector('#searchInput');
+        input.value = '<script>';
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+        input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+        return null;
+      })()`);
+      await waitForFunction(cdp, `document.querySelector('.search-container').classList.contains('has-error')`);
+
+      const state = await evaluate(cdp, `(() => {
+        const history = JSON.parse(localStorage.getItem('search_history_v2') || '[]');
+        return {
+          path: location.pathname + location.search,
+          input: document.querySelector('#searchInput').value,
+          error: document.querySelector('.error-text').textContent,
+          locked: document.querySelector('.container').classList.contains('is-locked'),
+          rejectedSaved: history.some(item => item.q === '<script>'),
+        };
+      })()`);
+      assert(state.path.includes('q=%3Cscript%3E'), `地址应同步为被拒关键词，实际 ${state.path}`);
+      assert(state.input === '', '被拒后输入框应清空');
+      assert(state.error.includes('非法字符'), `应显示非法字符原因，实际 ${state.error}`);
+      assert(state.locked, '被拒页应锁定站点');
+      assert(!state.rejectedSaved, '被拒查询不应写入历史');
+      assertNoErrors();
+    });
+
+    await testAsync('390 空态与底部历史抽屉：不出屏，点遮罩关闭', async () => {
       resetErrors();
       await setViewport(cdp, 390, 844, true);
       await navigate(cdp, local.base + '/');
+      await evaluate(cdp, `localStorage.setItem('search_history_v2', JSON.stringify(
+        Array.from({ length: 12 }, (_, index) => ({ q: '手机关键词 ' + (index + 1), at: Date.now() - index * 1000 }))
+      ))`);
+      await reload(cdp);
 
       const state = await evaluate(cdp, `(() => {
         const container = document.querySelector('.container');
         const title = document.querySelector('.site-title').getBoundingClientRect();
-        const cards = [...document.querySelectorAll('.button')];
+        const search = document.querySelector('.search-container').getBoundingClientRect();
+        const card = document.querySelector('.index-card').getBoundingClientRect();
+        const sites = [...document.querySelectorAll('.button-container .site')];
+        const grid = document.querySelector('.button-container .sites');
         return {
           titleTop: Math.round(title.top),
           titleFont: getComputedStyle(document.querySelector('.site-title')).fontSize,
           inputHeight: Math.round(document.querySelector('.input-wrapper').getBoundingClientRect().height),
           historyHeight: Math.round(document.querySelector('#historyDropdownBtn').getBoundingClientRect().height),
           isLocked: container.classList.contains('is-locked'),
-          hasHint: Boolean(document.querySelector('.empty-hint')),
-          cards: cards.length,
-          groups: document.querySelectorAll('.engine-group').length,
-          lastRight: Math.round(Math.max(...cards.map(card => card.getBoundingClientRect().right))),
+          sites: sites.length,
+          groups: document.querySelectorAll('.button-container .engine-row').length,
+          columns: getComputedStyle(grid).gridTemplateColumns.split(' ').length,
+          gap: Math.round(card.top - search.bottom),
+          groupFont: getComputedStyle(document.querySelector('.button-container .engine-group-title')).fontSize,
+          lastRight: Math.round(Math.max(...sites.map(site => site.getBoundingClientRect().right))),
           width: innerWidth,
           overflow: document.documentElement.scrollWidth > innerWidth,
         };
       })()`);
-      assert(state.titleTop === 16, `390 页头应有 16px 顶部留白，实际 ${state.titleTop}`);
-      assert(state.titleFont === '40px', `窄屏标识字号应为 40px，实际 ${state.titleFont}`);
-      assert(state.inputHeight === 56, `窄屏搜索框高度应为 56px，实际 ${state.inputHeight}`);
+      assert(state.titleTop === 24, `390 页头应有 24px 顶部留白，实际 ${state.titleTop}`);
+      assert(state.titleFont === '32px', `窄屏标识字号应为 32px，实际 ${state.titleFont}`);
+      assert(state.inputHeight === 52, `窄屏搜索框高度应为 52px，实际 ${state.inputHeight}`);
       assert(state.historyHeight === 44, `窄屏历史入口高度应为 44px，实际 ${state.historyHeight}`);
-      assert(state.isLocked, '窄屏空态也应禁用入口');
-      assert(!state.hasHint, '窄屏空态不应有中部提示');
-      assert(state.cards === 15, `窄屏空态应列出 15 个入口，实际 ${state.cards}`);
-      assert(state.groups === 5, `窄屏空态应有 5 组入口，实际 ${state.groups}`);
-      assert(state.lastRight <= state.width, `入口不应超出视口，实际 ${state.lastRight}/${state.width}`);
+      assert(state.isLocked, '窄屏空态也应禁用站点');
+      assert(state.sites === 15, `窄屏空态应列出 15 个站点，实际 ${state.sites}`);
+      assert(state.groups === 5, `窄屏空态应有 5 行分组，实际 ${state.groups}`);
+      assert(state.columns === 2, `窄屏每个分组应有 2 列，实际 ${state.columns}`);
+      assert(state.gap === 18, `窄屏索引应距搜索框 18px，实际 ${state.gap}`);
+      assert(state.groupFont === '11px', `窄屏分组标签应为 11px，实际 ${state.groupFont}`);
+      assert(state.lastRight <= state.width, `站点不应超出视口，实际 ${state.lastRight}/${state.width}`);
       assert(!state.overflow, '390 不应横向溢出');
 
-      await evaluate(cdp, `document.querySelector('#historyDropdownBtn').click()`);
+      await openHistory(cdp);
+      await waitForFunction(cdp, `document.querySelectorAll('#historyList .history-item').length === 12`);
       const panel = await evaluate(cdp, `(() => {
-        const dropdown = document.querySelector('#historyDropdown');
-        const box = dropdown.getBoundingClientRect();
+        const sheet = document.querySelector('#historyDropdown');
+        const list = document.querySelector('#historyList');
+        const box = sheet.getBoundingClientRect();
+        const scrim = document.querySelector('#historyScrim');
+        const row = document.querySelector('#historyList .history-item');
         return {
-          visible: dropdown.classList.contains('show'),
+          visible: sheet.classList.contains('show'),
+          position: getComputedStyle(sheet).position,
           left: Math.round(box.left),
           right: Math.round(box.right),
-          width: innerWidth,
+          width: Math.round(box.width),
+          height: Math.round(box.height),
+          bottom: Math.round(box.bottom),
+          viewportHeight: innerHeight,
+          scrim: getComputedStyle(scrim).display !== 'none',
+          bodyLocked: document.body.classList.contains('sheet-open'),
+          rowHeight: Math.round(row.getBoundingClientRect().height),
+          listClient: list.clientHeight,
+          listScroll: list.scrollHeight,
+          overflow: document.documentElement.scrollWidth > innerWidth,
         };
       })()`);
       assert(panel.visible, '窄屏历史面板应展开');
-      assert(panel.left >= 0 && panel.right <= panel.width, `历史面板不应出屏：${panel.left}-${panel.right}/${panel.width}`);
+      assert(panel.position === 'fixed', `窄屏历史应为底部抽屉，实际 ${panel.position}`);
+      assert(panel.left === 0 && panel.right === 390 && panel.width === 390, `抽屉应占满宽度：${panel.left}-${panel.right}/${panel.width}`);
+      assert(panel.bottom === panel.viewportHeight, `抽屉应贴底，实际 ${panel.bottom}/${panel.viewportHeight}`);
+      assert(panel.height <= Math.round(panel.viewportHeight * 0.72) + 1, `抽屉高度不应超过 72svh，实际 ${panel.height}`);
+      assert(panel.scrim, '窄屏展开历史应显示遮罩');
+      assert(panel.bodyLocked, '窄屏展开历史应锁住页面滚动');
+      assert(panel.rowHeight >= 44, `历史行高应至少 44，实际 ${panel.rowHeight}`);
+      assert(panel.listScroll > panel.listClient, '12 条时抽屉列表应内部滚动');
+      assert(!panel.overflow, '抽屉展开不应横向溢出');
+
+      await evaluate(cdp, `document.querySelector('#historyScrim').click()`);
+      await waitForFunction(cdp, `!document.querySelector('#historyDropdown').classList.contains('show')`);
+      const closed = await evaluate(cdp, `(() => ({
+        expanded: document.querySelector('#historyDropdownBtn').getAttribute('aria-expanded'),
+        scrim: getComputedStyle(document.querySelector('#historyScrim')).display !== 'none',
+        bodyLocked: document.body.classList.contains('sheet-open'),
+      }))()`);
+      assert(closed.expanded === 'false', '关闭后应更新展开状态');
+      assert(!closed.scrim, '关闭后遮罩应隐藏');
+      assert(!closed.bodyLocked, '关闭后应解除页面滚动锁');
       assertNoErrors();
     });
   } finally {
