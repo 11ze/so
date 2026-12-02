@@ -91,13 +91,11 @@ test('text-loader 文本模块清单与 wrangler.toml rules 同步', () => {
   );
 });
 
-// 复刻设计稿的页头契约：主题按钮存在，且主题在样式之前确定，避免首屏闪白
-test('页头渲染主题切换按钮，主题在样式前初始化', () => {
+// 定稿方案：主题交给系统，页头不再有切换按钮
+test('页头不渲染主题切换按钮，主题跟随系统媒体查询', () => {
   for (const html of [result.fetch(''), result.fetch('正常关键词')]) {
-    assert(html.includes('id="themeToggle"'), '应渲染主题切换按钮');
-    const initAt = html.indexOf('documentElement.dataset.theme');
-    const styleAt = html.indexOf('<style>');
-    assert(initAt > -1 && initAt < styleAt, '主题初始化脚本应位于 <style> 之前');
+    assert(!html.includes('id="themeToggle"'), '不应再渲染主题切换按钮');
+    assert(html.includes('prefers-color-scheme'), '样式应包含跟随系统的媒体查询');
   }
 });
 
@@ -150,13 +148,12 @@ test('搜索区语义与 favicon 按设计稿标注', () => {
   assert(!html.includes('🔍'), '不应保留 emoji favicon');
 });
 
-// 主题存储键两处各写一份时，改一处会静默回落到默认主题
-test('主题存储键在模板里单点定义', () => {
+// 主题不再有本地偏好的读写：系统切换即页面切换
+test('主题不读写本地偏好', () => {
   const html = result.fetch('');
-  assert(html.includes('data-theme-key="so_theme"'), 'html 元素应声明主题存储键');
-  const initAt = html.indexOf('document.documentElement.dataset.themeKey');
-  assert(initAt > -1 && initAt < html.indexOf('<style>'), '首屏脚本应读取同一来源');
-  assert(!clientSource.includes("'so_theme'"), 'client.js 不应再硬编码主题键');
+  assert(!html.includes('data-theme-key'), '模板不应声明主题存储键');
+  assert(!clientSource.includes('so_theme'), 'client.js 不应硬编码主题键');
+  assert(!clientSource.includes('themeToggle'), 'client.js 不应再有主题切换逻辑');
 });
 
 // 空态直接列出全部入口但禁用：与结果页同一份清单、同一处间距，搜索前后不重排

@@ -1,9 +1,6 @@
 // 配置由服务端经 template.html 的 JSON 数据岛注入
 const CONFIG = JSON.parse(document.getElementById('client-config').textContent);
 
-// 主题偏好由 template.html 的内联脚本在首屏读取，存储键在 html 元素上单点定义
-const THEME_KEY = document.documentElement.dataset.themeKey;
-
 // 搜索历史管理
 const SEARCH_HISTORY_KEY = 'search_history';
 const SEARCH_INPUT_ID = 'searchInput';
@@ -293,49 +290,6 @@ document.addEventListener("DOMContentLoaded", function() {
       saveSearchHistory(searchInput.value.trim());
     }
   }
-});
-
-// 主题切换：按钮标签跟随当前主题，选择写入 localStorage
-function updateThemeToggle() {
-  const toggle = document.getElementById('themeToggle');
-  if (!toggle) return;
-
-  const label = document.documentElement.dataset.theme === 'dark' ? '切换到浅色' : '切换到深色';
-  toggle.setAttribute('aria-label', label);
-  toggle.title = label;
-}
-
-document.addEventListener("DOMContentLoaded", function() {
-  const toggle = document.getElementById("themeToggle");
-  if (!toggle) return;
-
-  updateThemeToggle();
-
-  toggle.addEventListener("click", function() {
-    const theme = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark';
-    document.documentElement.dataset.theme = theme;
-
-    try {
-      localStorage.setItem(THEME_KEY, theme);
-    } catch (e) {
-      console.error('Failed to save theme:', e);
-    }
-
-    updateThemeToggle();
-  });
-
-  // 没手选过时继续跟随系统，避免页面开着时切系统主题不生效
-  window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', function(event) {
-    let saved = null;
-    try {
-      saved = localStorage.getItem(THEME_KEY);
-    } catch (e) {}
-
-    if (saved === 'light' || saved === 'dark') return;
-
-    document.documentElement.dataset.theme = event.matches ? 'dark' : 'light';
-    updateThemeToggle();
-  });
 });
 
 // 全局快捷键监听器

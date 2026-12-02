@@ -286,7 +286,7 @@ async function main() {
       await navigate(cdp, local.base + '/');
       const state = await evaluate(cdp, `(() => {
         const container = document.querySelector('.container');
-        const topbar = document.querySelector('.topbar').getBoundingClientRect();
+        const title = document.querySelector('.site-title').getBoundingClientRect();
         const search = document.querySelector('.search-container').getBoundingClientRect();
         const buttonContainer = document.querySelector('.button-container');
         const links = [...document.querySelectorAll('.button a')];
@@ -298,8 +298,19 @@ async function main() {
           cards: document.querySelectorAll('.button').length,
           groups: document.querySelectorAll('.engine-group').length,
           disabled: links.length === 15 && links.every(link => link.getAttribute('aria-disabled') === 'true' && !link.hasAttribute('href')),
-          topbarTop: Math.round(topbar.top),
+          titleTop: Math.round(title.top),
+          hasHeader: Boolean(document.querySelector('header.page-header')),
+          titleFont: getComputedStyle(document.querySelector('.site-title')).fontSize,
           searchTop: Math.round(search.top),
+          inputHeight: Math.round(document.querySelector('.input-wrapper').getBoundingClientRect().height),
+          historyBox: (() => {
+            const box = document.querySelector('#historyDropdownBtn').getBoundingClientRect();
+            return { width: Math.round(box.width), height: Math.round(box.height) };
+          })(),
+          dividerBox: (() => {
+            const box = document.querySelector('.input-divider').getBoundingClientRect();
+            return { width: Math.round(box.width), height: Math.round(box.height) };
+          })(),
           gapAfterSearch: Math.round(buttonContainer.getBoundingClientRect().top - search.bottom),
           overflow: document.documentElement.scrollWidth > innerWidth,
         };
@@ -311,11 +322,48 @@ async function main() {
       assert(state.cards === 15, `空页应列出 15 个入口，实际 ${state.cards}`);
       assert(state.groups === 5, `空页应列出 5 组入口，实际 ${state.groups}`);
       assert(state.disabled, '空页入口应禁用：无 href、aria-disabled=true');
-      assert(state.topbarTop === 24, `页头应有 24px 顶部留白，实际 ${state.topbarTop}`);
+      assert(state.titleTop === 24, `页头应有 24px 顶部留白，实际 ${state.titleTop}`);
+      assert(state.hasHeader, '标识应放在 header 里，保留 banner 地标');
+      assert(state.titleFont === '48px', `标识字号应为 48px，实际 ${state.titleFont}`);
+      assert(state.inputHeight === 56, `搜索框高度应为 56px，实际 ${state.inputHeight}`);
+      assert(state.historyBox.width === 44 && state.historyBox.height === 44, `历史入口应为 44×44，实际 ${state.historyBox.width}×${state.historyBox.height}`);
+      assert(state.dividerBox.width === 1 && state.dividerBox.height === 22, `分隔线应为 1×22，实际 ${state.dividerBox.width}×${state.dividerBox.height}`);
       assert(state.searchTop < 120, `搜索框应靠上，实际 ${state.searchTop}`);
       // 与结果页 .button-container 的 margin-top 一致，搜索前后不重排
       assert(state.gapAfterSearch === 14, `入口应紧接搜索框 14px，实际 ${state.gapAfterSearch}`);
       assert(!state.overflow, '1440 不应横向溢出');
+      assertNoErrors();
+    });
+
+    await testAsync('主题跟随系统：无切换按钮，深浅由媒体查询决定', async () => {
+      resetErrors();
+      await setViewport(cdp, 1440, 900);
+      await cdp.send('Emulation.setEmulatedMedia', {
+        features: [{ name: 'prefers-color-scheme', value: 'light' }],
+      });
+      await navigate(cdp, local.base + '/');
+
+      const light = await evaluate(cdp, `(() => ({
+        bg: getComputedStyle(document.body).backgroundColor,
+        toggle: Boolean(document.querySelector('#themeToggle')),
+        scheme: getComputedStyle(document.documentElement).colorScheme,
+      }))()`);
+      assert(light.toggle === false, '不应再渲染主题切换按钮');
+      assert(light.bg === 'rgb(248, 250, 252)', `浅色背景应为 #f8fafc，实际 ${light.bg}`);
+      assert(light.scheme.includes('light dark'), `color-scheme 应声明 light dark，实际 ${light.scheme}`);
+
+      await cdp.send('Emulation.setEmulatedMedia', {
+        features: [{ name: 'prefers-color-scheme', value: 'dark' }],
+      });
+      const dark = await evaluate(cdp, `({
+        bg: getComputedStyle(document.body).backgroundColor,
+        text: getComputedStyle(document.body).color,
+      })`);
+      // 期望值与 styles.css 的 --bg / --text 同步（浅色 #f8fafc、深色 #101923 / #e5edf5）
+      assert(dark.bg === 'rgb(16, 25, 35)', `深色背景应为 #101923，实际 ${dark.bg}`);
+      assert(dark.text === 'rgb(229, 237, 245)', `深色文字应为 #e5edf5，实际 ${dark.text}`);
+
+      await cdp.send('Emulation.setEmulatedMedia', { features: [] });
       assertNoErrors();
     });
 
@@ -411,10 +459,13 @@ async function main() {
 
       const state = await evaluate(cdp, `(() => {
         const container = document.querySelector('.container');
-        const topbar = document.querySelector('.topbar').getBoundingClientRect();
+        const title = document.querySelector('.site-title').getBoundingClientRect();
         const cards = [...document.querySelectorAll('.button')];
         return {
-          topbarTop: Math.round(topbar.top),
+          titleTop: Math.round(title.top),
+          titleFont: getComputedStyle(document.querySelector('.site-title')).fontSize,
+          inputHeight: Math.round(document.querySelector('.input-wrapper').getBoundingClientRect().height),
+          historyHeight: Math.round(document.querySelector('#historyDropdownBtn').getBoundingClientRect().height),
           isLocked: container.classList.contains('is-locked'),
           hasHint: Boolean(document.querySelector('.empty-hint')),
           cards: cards.length,
@@ -424,7 +475,10 @@ async function main() {
           overflow: document.documentElement.scrollWidth > innerWidth,
         };
       })()`);
-      assert(state.topbarTop === 16, `390 页头应有 16px 顶部留白，实际 ${state.topbarTop}`);
+      assert(state.titleTop === 16, `390 页头应有 16px 顶部留白，实际 ${state.titleTop}`);
+      assert(state.titleFont === '40px', `窄屏标识字号应为 40px，实际 ${state.titleFont}`);
+      assert(state.inputHeight === 56, `窄屏搜索框高度应为 56px，实际 ${state.inputHeight}`);
+      assert(state.historyHeight === 44, `窄屏历史入口高度应为 44px，实际 ${state.historyHeight}`);
       assert(state.isLocked, '窄屏空态也应禁用入口');
       assert(!state.hasHint, '窄屏空态不应有中部提示');
       assert(state.cards === 15, `窄屏空态应列出 15 个入口，实际 ${state.cards}`);
