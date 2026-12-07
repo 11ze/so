@@ -3,10 +3,12 @@
  * 接缝：result.fetch(searchText) → html（worker.js 消费的同一公开接口）
  */
 
+import worker from './worker.js';
 import result from './result.js';
+import { getSecurityHeaders } from './utils/security.js';
 import stylesSource from './styles.css';
 import clientSource from './client.js';
-import { assert, test, finish } from './utils/test-harness.js';
+import { assert, test, testAsync, finish } from './utils/test-harness.js';
 import { readFileSync } from 'node:fs';
 import { TEXT_MODULE_SUFFIXES } from '../text-loader.mjs';
 
@@ -250,6 +252,69 @@ test('每个入口都带稳定的站点标识，供最近使用记录', () => {
   assert(new Set(sites).size === 15, 'data-site 应唯一');
   assert(sites.includes('google'), 'data-site 应使用稳定 id，而不是显示名');
   assert(!sites.includes('Google'), '不应拿显示名当最近使用的键');
+});
+
+// 架构不变量：零构建、零依赖、单文件产物、客户端不 import 也不复制服务端校验
+test('零构建与零依赖：package.json 不含外部依赖或构建脚本', () => {
+  const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
+  const deps = Object.keys(pkg.dependencies || {});
+  const devDeps = Object.keys(pkg.devDependencies || {});
+  assert(deps.length === 0, `不应引入 dependencies，实际：${deps.join(', ')}`);
+  assert(devDeps.length === 0, `不应引入 devDependencies，实际：${devDeps.join(', ')}`);
+  assert(!pkg.scripts?.build, '不应引入打包 build 脚本');
+});
+
+test('产物是单文件自包含 HTML，不加载外部脚本或样式表', () => {
+  for (const html of [result.fetch(''), result.fetch('正常关键词'), result.fetch('<script>')]) {
+    assert(!/<script\b[^>]*\bsrc\s*=/i.test(html), '产物不应引用外部 <script src>');
+    assert(!/<link\b[^>]*\brel\s*=\s*["']stylesheet["']/i.test(html), '产物不应引用外部样式表');
+  }
+});
+
+test('client.js 遵循文本内联与安全 DOM 约束', () => {
+  assert(!/^\s*(import|export)\s/m.test(clientSource), 'client.js 以文本内联，不能使用 ES import/export');
+  assert(!/\beval\s*\(|new\s+Function\b|document\.write\s*\(/.test(clientSource), 'client.js 不得使用 eval/Function/document.write');
+  const innerHtmlWrites = [...clientSource.matchAll(/\.innerHTML\s*=\s*([^;\n]+)/g)].map((m) => m[1].trim());
+  for (const rhs of innerHtmlWrites) {
+    assert(rhs === "''" || rhs === '""', `client.js 仅允许用 innerHTML 清空，发现写入：${rhs}`);
+  }
+  assert(!/\.outerHTML\s*=/.test(clientSource), 'client.js 不得写入 outerHTML');
+  assert(!/\/<script/i.test(clientSource), 'client.js 不应复制服务端 XSS 正则校验');
+});
+
+test('结果页外链与外链图标均带安全属性', () => {
+  const html = result.fetch('正常关键词');
+  const activeLinks = [...html.matchAll(/<a class="site"([^>]*)>/g)];
+  assert(activeLinks.length === 15, `结果页应有 15 个站点链接，实际 ${activeLinks.length}`);
+  for (const [, attrs] of activeLinks) {
+    assert(attrs.includes('target="_blank"'), '外链应在新标签打开');
+    assert(attrs.includes('rel="noopener noreferrer"'), '外链应带 rel="noopener noreferrer"');
+  }
+  const icons = [...html.matchAll(/<img\b[^>]*class="site-icon"[^>]*>/g)].map((m) => m[0]);
+  assert(icons.length > 0, '应渲染站点图标');
+  for (const img of icons) {
+    if (!img.includes('src="data:image/')) {
+      assert(img.includes('referrerpolicy="no-referrer"'), `外链图标应带 referrerpolicy="no-referrer"：${img}`);
+    }
+  }
+});
+
+// Worker 入口接缝：响应头与 HTML 完整挂载
+await testAsync('worker.fetch 为首页、结果页与被拒页挂载完整安全响应头', async () => {
+  const expectedHeaders = getSecurityHeaders();
+  for (const query of ['', '?q=Cloudflare%20Workers', '?q=%3Cscript%3E']) {
+    const response = await worker.fetch(new Request(`https://so.example/${query}`));
+    assert(response.status === 200, `预期 200，实际 ${response.status} (${query})`);
+    assert(
+      response.headers.get('content-type') === 'text/html;charset=UTF-8',
+      `content-type 不匹配：${response.headers.get('content-type')}`
+    );
+    for (const [key, value] of Object.entries(expectedHeaders)) {
+      assert(response.headers.get(key) === value, `响应头 ${key} 不匹配 (${query})`);
+    }
+    const body = await response.text();
+    assert(body.includes('<!DOCTYPE html>'), `响应体应为完整 HTML (${query})`);
+  }
 });
 
 finish('结果页渲染测试完成');

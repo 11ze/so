@@ -572,7 +572,7 @@ function performSearch() {
 }
 
 // 换页只取服务端渲染好的同一份页面，替换结果区，地址栏用 pushState 同步。
-// 校验与渲染仍只在服务端发生，客户端不复制规则（见 docs/adr/0001）
+// 校验与渲染仍只在服务端发生，客户端不复制规则
 let pendingSearch = null;
 
 const PAGE_SELECTORS = ['#currentSearchDisplay', '.button-container', '#error'];

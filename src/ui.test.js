@@ -13,6 +13,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { once } from 'node:events';
 import result from './result.js';
+import { getSecurityHeaders } from './utils/security.js';
 import { assert, testAsync, finish } from './utils/test-harness.js';
 
 const CHROME_CANDIDATES = [
@@ -230,6 +231,20 @@ async function reload(cdp) {
 }
 
 async function startServer() {
+  let failNextQuery = null;
+  const securityHeaders = getSecurityHeaders();
+  // 本地测试走 http://127.0.0.1，去掉 upgrade-insecure-requests 避免浏览器把本地 fetch 升级为 https
+  const localCsp = securityHeaders['Content-Security-Policy']
+    .split('; ')
+    .filter(directive => directive !== 'upgrade-insecure-requests')
+    .join('; ');
+  const responseHeaders = {
+    ...securityHeaders,
+    'Content-Security-Policy': localCsp,
+    'content-type': 'text/html; charset=utf-8',
+    'cache-control': 'no-store',
+  };
+
   const server = createServer((request, response) => {
     const url = new URL(request.url, 'http://127.0.0.1');
     if (url.pathname === '/favicon.ico') {
@@ -238,16 +253,22 @@ async function startServer() {
       return;
     }
     const keyword = url.searchParams.get('q') || '';
-    response.writeHead(200, {
-      'content-type': 'text/html; charset=utf-8',
-      'cache-control': 'no-store',
-    });
+    if (failNextQuery && keyword === failNextQuery) {
+      failNextQuery = null;
+      response.writeHead(500, { 'content-type': 'text/plain; charset=utf-8' });
+      response.end('simulated failure');
+      return;
+    }
+    response.writeHead(200, responseHeaders);
     response.end(result.fetch(keyword));
   });
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   return {
     server,
     base: `http://127.0.0.1:${server.address().port}`,
+    failOnceFor(query) {
+      failNextQuery = query;
+    },
   };
 }
 
@@ -363,14 +384,23 @@ async function main() {
       await cdp.send('Emulation.setEmulatedMedia', {
         features: [{ name: 'prefers-color-scheme', value: 'dark' }],
       });
-      const dark = await evaluate(cdp, `({
-        bg: getComputedStyle(document.body).backgroundColor,
-        text: getComputedStyle(document.body).color,
-      })`);
-      assert(dark.bg === 'rgb(11, 19, 26)', `深色背景应为 #0b131a，实际 ${dark.bg}`);
-      assert(dark.text === 'rgb(233, 240, 246)', `深色文字应为 #e9f0f6，实际 ${dark.text}`);
-
-      await cdp.send('Emulation.setEmulatedMedia', { features: [] });
+      try {
+        const dark = await evaluate(cdp, `(() => {
+          const iconStyle = getComputedStyle(document.querySelector('.site-icon'));
+          return {
+            bg: getComputedStyle(document.body).backgroundColor,
+            text: getComputedStyle(document.body).color,
+            iconBg: iconStyle.backgroundColor,
+            iconPadding: iconStyle.padding,
+          };
+        })()`);
+        assert(dark.bg === 'rgb(11, 19, 26)', `深色背景应为 #0b131a，实际 ${dark.bg}`);
+        assert(dark.text === 'rgb(233, 240, 246)', `深色文字应为 #e9f0f6，实际 ${dark.text}`);
+        assert(dark.iconBg === 'rgba(255, 255, 255, 0.07)', `深色站点图标应有淡底片，实际 ${dark.iconBg}`);
+        assert(dark.iconPadding === '2px', `深色站点图标底片应有 2px 内边距，实际 ${dark.iconPadding}`);
+      } finally {
+        await cdp.send('Emulation.setEmulatedMedia', { features: [] });
+      }
       assertNoErrors();
     });
 
@@ -692,6 +722,210 @@ async function main() {
       assert(closed.expanded === 'false', '关闭后应更新展开状态');
       assert(!closed.scrim, '关闭后遮罩应隐藏');
       assert(!closed.bodyLocked, '关闭后应解除页面滚动锁');
+      assertNoErrors();
+    });
+
+    await testAsync('浏览器内 CSP 阻止 eval，页面无刷新换页、去重与前进后退正常', async () => {
+      resetErrors();
+      await setViewport(cdp, 1440, 900);
+      await navigate(cdp, local.base + '/');
+      await evaluate(cdp, `localStorage.clear()`);
+      await reload(cdp);
+
+      // CDP Runtime.evaluate 默认带控制台特权，通过 allowUnsafeEvalBlockedByCSP: false 验证真实页面 CSP
+      const cspEval = await cdp.send('Runtime.evaluate', {
+        expression: `(() => { try { eval('1 + 1'); return 'allowed'; } catch (err) { return String(err); } })()`,
+        returnByValue: true,
+        allowUnsafeEvalBlockedByCSP: false,
+      });
+      const cspResult = cspEval.result?.value || cspEval.exceptionDetails?.exception?.description || '';
+      assert(/Content Security Policy|unsafe-eval/i.test(cspResult), `CSP 应在浏览器内阻止 eval 执行，实际：${cspResult}`);
+
+      await evaluate(cdp, `(() => {
+        window.__mark = 1;
+        const input = document.querySelector('#searchInput');
+        input.value = '第一次搜索';
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+        input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+      })()`);
+      await waitForFunction(cdp, `location.search.includes(encodeURIComponent('第一次搜索'))`);
+
+      const first = await evaluate(cdp, `({
+        mark: window.__mark,
+        title: document.title,
+        len: history.length,
+        activeId: document.activeElement.id,
+        href: document.querySelector('.button-container a.site').getAttribute('href'),
+      })`);
+      assert(first.mark === 1, '搜索应无刷新更新页面');
+      assert(first.title === 'so - 第一次搜索', `标题应同步更新，实际 ${first.title}`);
+      assert(first.activeId === 'searchInput', '桌面端搜索后应保持聚焦输入框');
+      assert(first.href.includes(encodeURIComponent('第一次搜索')), '站点链接应同步更新');
+
+      // 重复搜同一关键词不新增浏览器历史条目
+      await evaluate(cdp, `(() => {
+        const input = document.querySelector('#searchInput');
+        input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+      })()`);
+      await sleep(150);
+      const afterSame = await evaluate(cdp, `history.length`);
+      assert(afterSame === first.len, `重复搜同一词不应增加 history.length：${first.len} → ${afterSame}`);
+
+      // 搜第二个关键词，再后退、前进
+      await evaluate(cdp, `(() => {
+        const input = document.querySelector('#searchInput');
+        input.value = '第二次搜索';
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+        input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+      })()`);
+      await waitForFunction(cdp, `location.search.includes(encodeURIComponent('第二次搜索'))`);
+
+      await evaluate(cdp, `history.back()`);
+      await waitForFunction(cdp, `document.querySelector('#searchInput').value === '第一次搜索'`);
+      const afterBack = await evaluate(cdp, `(() => ({
+        mark: window.__mark,
+        historyOrder: JSON.parse(localStorage.getItem('search_history_v2') || '[]').map(i => i.q),
+      }))()`);
+      assert(afterBack.mark === 1, '后退应无刷新还原上一关键词');
+      assert(afterBack.historyOrder[0] === '第二次搜索', `后退不应把旧词重新顶到历史最前，实际 ${JSON.stringify(afterBack.historyOrder)}`);
+
+      await evaluate(cdp, `history.forward()`);
+      await waitForFunction(cdp, `document.querySelector('#searchInput').value === '第二次搜索'`);
+
+      // 回退两次回到首页，恢复锁定空态
+      await evaluate(cdp, `history.go(-2)`);
+      await waitForFunction(cdp, `location.search === '' && document.querySelector('.container').classList.contains('is-locked')`);
+      assertNoErrors();
+    });
+
+    await testAsync('历史交互、快捷键、焦点管理与清空二次确认', async () => {
+      resetErrors();
+      await setViewport(cdp, 1440, 900);
+      await navigate(cdp, local.base + '/');
+      await evaluate(cdp, `localStorage.setItem('search_history_v2', JSON.stringify([
+        { q: '较新词', at: Date.now() },
+        { q: '较旧词', at: Date.now() - 1000 },
+      ]))`);
+      await reload(cdp);
+
+      // 按 / 从非输入区聚焦搜索框
+      const slashFocused = await evaluate(cdp, `(() => {
+        document.querySelector('#historyDropdownBtn').focus();
+        document.dispatchEvent(new KeyboardEvent('keydown', { key: '/', bubbles: true, cancelable: true }));
+        return document.activeElement.id;
+      })()`);
+      assert(slashFocused === 'searchInput', `按 / 应聚焦搜索框，实际 ${slashFocused}`);
+
+      // 点历史项无刷新重搜并提到最前
+      await evaluate(cdp, `window.__mark = 2`);
+      await openHistory(cdp);
+      await evaluate(cdp, `document.querySelectorAll('.history-query')[1].click()`);
+      await waitForFunction(cdp, `location.search.includes(encodeURIComponent('较旧词')) && !document.querySelector('#historyDropdown').classList.contains('show')`);
+      const reordered = await evaluate(cdp, `({
+        mark: window.__mark,
+        input: document.querySelector('#searchInput').value,
+        first: JSON.parse(localStorage.getItem('search_history_v2'))[0].q,
+      })`);
+      assert(reordered.mark === 2, '点历史项应无刷新重搜');
+      assert(reordered.input === '较旧词', `点历史项应回填输入框，实际 ${reordered.input}`);
+      assert(reordered.first === '较旧词', `点历史项应提到最前，实际 ${reordered.first}`);
+
+      // 删除单条（44px 触控区），焦点回到历史入口
+      await openHistory(cdp);
+      const delBox = await evaluate(cdp, `(() => {
+        const box = document.querySelector('.history-item-delete').getBoundingClientRect();
+        return { width: Math.round(box.width), height: Math.round(box.height) };
+      })()`);
+      assert(delBox.width >= 44 && delBox.height >= 44, `单条删除触控区应 ≥ 44×44，实际 ${delBox.width}×${delBox.height}`);
+      await evaluate(cdp, `document.querySelector('.history-item-delete').click()`);
+      const afterDel = await evaluate(cdp, `({
+        count: document.querySelectorAll('#historyList .history-item').length,
+        activeId: document.activeElement.id,
+      })`);
+      assert(afterDel.count === 1, `删除后应剩 1 条，实际 ${afterDel.count}`);
+      assert(afterDel.activeId === 'historyDropdownBtn', `删除后焦点应回历史入口，实际 ${afterDel.activeId}`);
+
+      // 清空二次确认：首次点变“确认清空”，再次点清空全部且保持面板展开
+      await evaluate(cdp, `document.querySelector('#clearHistoryBtn').click()`);
+      const armed = await evaluate(cdp, `({
+        label: document.querySelector('#clearHistoryBtn').textContent,
+        count: document.querySelectorAll('#historyList .history-item').length,
+      })`);
+      assert(armed.label === '确认清空' && armed.count === 1, `首次点击清空应进入确认态且不删数据：${JSON.stringify(armed)}`);
+
+      await evaluate(cdp, `document.querySelector('#clearHistoryBtn').click()`);
+      const cleared = await evaluate(cdp, `({
+        open: document.querySelector('#historyDropdown').classList.contains('show'),
+        emptyText: document.querySelector('.history-empty')?.textContent || '',
+        activeId: document.activeElement.id,
+      })`);
+      assert(cleared.open, '清空后历史面板应保持展开');
+      assert(cleared.emptyText === '暂无搜索历史', `清空后应显示空态文案，实际 ${cleared.emptyText}`);
+      assert(cleared.activeId === 'historyDropdownBtn', `清空后焦点应回历史入口，实际 ${cleared.activeId}`);
+
+      // Esc 关闭面板并把焦点还给历史入口
+      await evaluate(cdp, `document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))`);
+      const afterEsc = await evaluate(cdp, `({
+        open: document.querySelector('#historyDropdown').classList.contains('show'),
+        activeId: document.activeElement.id,
+      })`);
+      assert(!afterEsc.open, 'Esc 应关闭历史面板');
+      assert(afterEsc.activeId === 'historyDropdownBtn', `Esc 后焦点应回历史入口，实际 ${afterEsc.activeId}`);
+      assertNoErrors();
+    });
+
+    await testAsync('手机端点历史不弹软键盘，换页失败退化为整页导航，本地存储容错', async () => {
+      resetErrors();
+      await setViewport(cdp, 390, 844, true);
+      await cdp.send('Emulation.setUserAgentOverride', {
+        userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148',
+      });
+      await navigate(cdp, local.base + '/');
+      await evaluate(cdp, `localStorage.setItem('search_history_v2', JSON.stringify([{ q: '手机历史词', at: Date.now() }]))`);
+      await reload(cdp);
+      await openHistory(cdp);
+      await evaluate(cdp, `document.querySelector('.history-query').click()`);
+      await waitForFunction(cdp, `document.querySelector('#searchInput').value === '手机历史词'`);
+      const mobileActive = await evaluate(cdp, `document.activeElement.id`);
+      assert(mobileActive !== 'searchInput', `手机端点历史不应聚焦输入框弹软键盘，实际 ${mobileActive}`);
+
+      // 恢复桌面 UA 与视口
+      await cdp.send('Emulation.setUserAgentOverride', { userAgent: '' });
+      await setViewport(cdp, 1440, 900);
+
+      // 换页 fetch 返回 500 时退化为整页导航（不静默失败）
+      await navigate(cdp, local.base + '/');
+      await evaluate(cdp, `window.__mark = 3`);
+      local.failOnceFor('fallback-query');
+      const reloaded = cdp.waitFor('Page.loadEventFired', 15000);
+      await evaluate(cdp, `(() => {
+        const input = document.querySelector('#searchInput');
+        input.value = 'fallback-query';
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+        input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+      })()`);
+      await reloaded;
+      const fallback = await evaluate(cdp, `({
+        mark: window.__mark ?? null,
+        q: new URLSearchParams(location.search).get('q'),
+      })`);
+      assert(fallback.mark === null, 'fetch 失败时应退化为整页导航');
+      assert(fallback.q === 'fallback-query', `降级导航后地址应为目标关键词，实际 ${fallback.q}`);
+
+      // localStorage 损坏数据与未知站点 id 过滤
+      await navigate(cdp, local.base + '/');
+      await evaluate(cdp, `(() => {
+        localStorage.setItem('search_history_v2', '{broken json');
+        localStorage.setItem('so_recent_sites_v2', JSON.stringify(['non-existent-id', 'google', 'evil<script>']));
+      })()`);
+      await reload(cdp);
+      await openHistory(cdp);
+      const sanitized = await evaluate(cdp, `({
+        historyEmpty: document.querySelector('.history-empty')?.textContent || '',
+        recentKeys: [...document.querySelectorAll('#recentSitesList a.site')].map(el => el.dataset.site),
+      })`);
+      assert(sanitized.historyEmpty === '暂无搜索历史', `损坏的历史 JSON 应降级为空列表，实际 ${sanitized.historyEmpty}`);
+      assert(JSON.stringify(sanitized.recentKeys) === JSON.stringify(['google']), `未知站点 id 应被白名单过滤，实际 ${JSON.stringify(sanitized.recentKeys)}`);
       assertNoErrors();
     });
   } finally {

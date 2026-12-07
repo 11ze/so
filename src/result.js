@@ -68,7 +68,7 @@ const CLIENT_SITES = BUTTON_PARTS
   .filter(part => part.valid)
   .map(part => ({ key: part.key, name: part.name, url: part.urlTemplate, icon: part.icon }));
 
-// 组装期常量槽：内联样式 + 内联客户端脚本 + 配置数据岛（零构建单文件产物，见 docs/adr/0001）
+// 组装期常量槽：内联样式 + 内联客户端脚本 + 配置数据岛（零构建单文件产物）
 const ASSEMBLY_SLOTS = {
   styles: stylesSource,
   client_script: clientSource,
